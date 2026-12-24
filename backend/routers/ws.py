@@ -1,40 +1,42 @@
-from datetime import date as date_cls
+import asyncio
+from datetime import date
 
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
+from redis.exceptions import RedisError
 
-from ..graph.graph import build_graph
-from ..graph.state import DebateState
+from ..config import settings
+from ..services.redis_service import _pool, edition
+from .debate import get_debate_by_id
 
 router = APIRouter()
 
 
 @router.websocket("/ws/debate/{debate_id}")
 async def debate_ws(websocket: WebSocket, debate_id: str):
+    if websocket.headers.get("origin") not in (None, *settings.CORS_ORIGINS):
+        return await websocket.close(code=1008)
     await websocket.accept()
-    graph = build_graph()
-    initial_state: DebateState = {
-        "topic": "",
-        "date": date_cls.today().isoformat(),
-        "news_context": "",
-        "round": 1,
-        "arguments": {},
-        "rebuttals": {},
-        "guardrail_input_pass": False,
-        "guardrail_output_pass": False,
-        "verdict": "",
-        "bias_scores": {},
-        "status": "fetching",
-    }
     try:
-        async for event in graph.astream(initial_state):
-            node_name = list(event.keys())[0]
-            payload = event[node_name]
-            await websocket.send_json({
-                "node": node_name,
-                "status": payload.get("status"),
-                "data": payload.get("arguments", {}),
-                "verdict": payload.get("verdict", ""),
-                "bias_scores": payload.get("bias_scores", {}),
-            })
-    except WebSocketDisconnect:
+        day = date.today().isoformat()
+        if debate_id in ("today", day):
+            for _ in range(360):
+                item = await edition(day)
+                if item:
+                    break
+                status = await _pool.get(f"progress:{day}")
+                await websocket.send_json({"status": status or "pending"})
+                if status in (None, "failed"):
+                    return await websocket.close()
+                await asyncio.sleep(5)
+            else:
+                return await websocket.close(code=1013)
+        else:
+            item = await get_debate_by_id(debate_id)
+        await websocket.send_json({**item, "data": item["arguments"], "node": "saved"})
+        await websocket.close()
+    except HTTPException:
+        await websocket.close(code=1008)
+    except RedisError:
+        await websocket.close(code=1013)
+    except (WebSocketDisconnect, OSError):
         pass

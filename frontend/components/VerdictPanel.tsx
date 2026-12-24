@@ -14,7 +14,7 @@ export function VerdictPanel({
         {verdict || "The moderator's verdict will appear once the debate concludes."}
       </p>
       <div className="mt-10">
-        <h3 className="font-sans text-xs uppercase tracking-[0.04em] text-warm">Bias scores</h3>
+        <h3 className="font-sans text-xs uppercase tracking-[0.04em] text-warm">Estimated bias / AI assessment, unverified</h3>
         <div className="mt-4">
           <BiasChart biasScores={biasScores} />
         </div>

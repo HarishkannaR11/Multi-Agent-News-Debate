@@ -1,0 +1,20 @@
+groups:
+  - name: counterpoint
+    rules:
+      - alert: CounterpointUnavailable
+        expr: up{job="counterpoint"} == 0
+        for: 2m
+        annotations:
+          summary: Counterpoint metrics unavailable for two minutes
+      - alert: DailyDebateFailed
+        expr: increase(counterpoint_events_total{event="generation_failed"}[15m]) > 0
+        annotations:
+          summary: Daily debate generation failed
+      - alert: RedisErrors
+        expr: sum(increase(counterpoint_errors_total{kind="redis"}[5m])) >= 3
+        annotations:
+          summary: Redis commands are failing
+      - alert: ApiServerErrors
+        expr: sum(increase(counterpoint_errors_total{kind="api"}[5m])) >= 5
+        annotations:
+          summary: At least five HTTP server errors in five minutes

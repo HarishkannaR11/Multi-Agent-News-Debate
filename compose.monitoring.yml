@@ -1,0 +1,16 @@
+services:
+  backend:
+    volumes:
+      - ./.observability-password:/app/.observability-password:ro
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    ports:
+      - "127.0.0.1:9090:9090"
+    depends_on:
+      - backend
+    volumes:
+      - ./monitoring:/etc/prometheus:ro
+      - ./.observability-password:/run/secrets/counterpoint:ro
+      - counterpoint-metrics:/prometheus
+volumes:
+  counterpoint-metrics:

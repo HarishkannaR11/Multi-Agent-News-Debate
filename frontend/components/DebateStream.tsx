@@ -1,55 +1,74 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { connectDebateStream, type DebateStreamEvent } from "@/lib/api";
+import { fetchDebate, watchEdition, type Debate } from "@/lib/api";
 import { AgentCard } from "./AgentCard";
-import { AgentStatusDots, type AgentDotState } from "./AgentStatusDots";
 import { OpinionBox } from "./OpinionBox";
 import { VerdictPanel } from "./VerdictPanel";
 
-const PERSONAS = ["left", "right", "economist", "geopolitical", "devil"];
+const messages: Record<string, string> = {
+  pending: "Today's edition has not been published yet.",
+  fetching: "Collecting news reports...",
+  debating: "The analysts are preparing their arguments...",
+  rebuttal: "The moderator is reviewing the rebuttals...",
+  failed: "Today's edition could not be prepared.",
+  error: "This debate is unavailable. Check the archive or try again.",
+  loading: "Loading debate...",
+};
 
 export function DebateStream({ debateId }: { debateId: string }) {
-  const [status, setStatus] = useState("connecting");
-  const [args, setArgs] = useState<Record<string, string>>({});
-  const [verdict, setVerdict] = useState("");
-  const [biasScores, setBiasScores] = useState<Record<string, number>>({});
+  const [item, setItem] = useState<Debate>();
+  const [status, setStatus] = useState("loading");
+  const [attempt, retry] = useState(0);
 
   useEffect(() => {
-    const ws = connectDebateStream(debateId, (event: DebateStreamEvent) => {
-      if (event.status) setStatus(event.status);
-      if (event.data) setArgs((prev) => ({ ...prev, ...event.data }));
-      if (event.verdict) setVerdict(event.verdict);
-      if (event.bias_scores && Object.keys(event.bias_scores).length > 0) {
-        setBiasScores(event.bias_scores);
-      }
-    });
-    return () => ws.close();
-  }, [debateId]);
+    let active = true;
+    let finished = false;
+    setItem(undefined);
+    setStatus("loading");
+    function receive(data: Debate) {
+      if (!active) return;
+      finished = ["pending", "failed", "done"].includes(data.status);
+      setStatus(data.status);
+      if (data.id) setItem(data);
+    }
+    function fail() {
+      if (active && !finished) setStatus("error");
+    }
+    if (debateId !== "today") {
+      fetchDebate(debateId).then(receive).catch(fail);
+      return () => { active = false; };
+    }
+    const ws = watchEdition(receive);
+    ws.onclose = () => {
+      if (active && !finished) fetchDebate("today").then(receive).catch(fail);
+    };
+    return () => { active = false; ws.close(); };
+  }, [debateId, attempt]);
 
-  const dotStates: Record<string, AgentDotState> = Object.fromEntries(
-    PERSONAS.map((persona) => [
-      persona,
-      status === "done" ? "done" : args[persona] ? "active" : "waiting",
-    ])
-  );
+  if (!item) return <section className="py-12 text-center" role="status">
+    <p>{messages[status] ?? messages.error}</p>
+    <button className="mt-5 underline" onClick={() => retry(n => n + 1)}>Refresh</button>
+  </section>;
 
   return (
-    <div>
-      <AgentStatusDots states={dotStates} />
-      <p className="mt-4 font-sans text-xs uppercase tracking-[0.04em] text-muted">
-        {status === "fetching" && "Fetching today's story..."}
-        {status === "debating" && "Analysts are drafting opening arguments..."}
-        {status === "rebuttal" && "Analysts are drafting rebuttals..."}
-        {status === "done" && "Debate complete."}
-      </p>
-      <div className="mt-8 grid grid-cols-1 gap-6 md:grid-cols-2">
-        {PERSONAS.map((persona) => (
-          <AgentCard key={persona} persona={persona} argument={args[persona]} />
+    <article className="fade-in">
+      <p className="text-xs uppercase tracking-widest text-muted">{item.date} / AI analysis</p>
+      <h2 className="mt-4 font-serif text-3xl font-bold leading-tight md:text-5xl">{item.topic}</h2>
+      <nav aria-label="Reporting sources" className="my-6 flex flex-wrap gap-4 text-sm">
+        {item.sources?.map(({url, publisher}, i) => /^https?:\/\//i.test(url) &&
+          <a key={url} className="underline underline-offset-4" href={url} target="_blank" rel="noopener noreferrer">[{i + 1}] {publisher}</a>)}
+      </nav>
+      <p className="mb-6 text-sm text-muted">These simulated viewpoints may contain errors. Check factual claims against the original reporting.</p>
+      <div className="mb-10 grid gap-5 md:grid-cols-2">
+        {["left", "right", "economist", "geopolitical", "devil"].map(persona => (
+          <div key={persona} className={persona === "devil" ? "md:col-span-2" : ""}>
+            <AgentCard persona={persona} argument={item.arguments[persona]} rebuttal={item.rebuttals[persona]} />
+          </div>
         ))}
       </div>
-      <VerdictPanel verdict={verdict} biasScores={biasScores} />
-      <OpinionBox debateId={debateId} userId="guest" />
-    </div>
+      <VerdictPanel verdict={item.verdict} biasScores={item.bias_scores} />
+      <OpinionBox key={item.id} debateId={item.id} />
+    </article>
   );
 }

@@ -1,3 +1,5 @@
+> **Historical design.** See [current runtime and API](README.md#architecture) for the implemented scheduling, validation, storage and client behavior. The original diagrams below describe the earlier prototype.
+
 # Architecture
 
 Full technical design of Counterpoint. For setup and usage see

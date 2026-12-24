@@ -18,7 +18,7 @@ export function BiasChart({ biasScores }: { biasScores: Record<string, number> }
   const entries = Object.entries(biasScores);
 
   if (entries.length === 0) {
-    return <p className="font-sans text-sm text-muted">Bias scores will appear once the debate finishes.</p>;
+    return <p className="font-sans text-sm text-muted">No estimate available.</p>;
   }
 
   return (

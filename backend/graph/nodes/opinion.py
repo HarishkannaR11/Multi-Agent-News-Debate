@@ -1,3 +1,5 @@
+from ...services.langsmith_service import observed
+from ..validation import checked
 import re
 
 from ...config import llm
@@ -36,6 +38,7 @@ Rules:
 """
 
 
+@observed("opinion", "workflow")
 def handle_opinion(debate: dict, user_opinion: str) -> dict:
     args = debate.get("arguments", {})
     prompt = OPINION_PROMPT.format(
@@ -47,7 +50,7 @@ def handle_opinion(debate: dict, user_opinion: str) -> dict:
         verdict=debate.get("verdict", ""),
         user_opinion=user_opinion,
     )
-    response = llm.invoke(system=OPINION_SYSTEM, user=prompt, max_tokens=500)
+    response = checked(llm.invoke(operation="opinion", system=OPINION_SYSTEM, user=prompt, max_tokens=500))
     match = re.search(r"\[Mode:\s*(AGREE|CHALLENGE|EXPAND)\]", response, re.IGNORECASE)
     mode = match.group(1).upper() if match else "EXPAND"
     body = re.sub(r"^\[Mode:.*?\]\s*", "", response, flags=re.IGNORECASE).strip()

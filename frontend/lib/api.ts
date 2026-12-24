@@ -5,6 +5,7 @@ export type Debate = {
   id: string;
   date: string;
   topic: string;
+  sources?: { url: string; publisher: string }[];
   news_context: string;
   verdict: string;
   arguments: Record<string, string>;
@@ -21,7 +22,7 @@ export type OpinionResponse = {
   timestamp: string;
 };
 
-export async function fetchDebates(): Promise<Debate[]> {
+export async function fetchDebates(): Promise<Pick<Debate, "id" | "date" | "topic" | "verdict">[]> {
   const res = await fetch(`${API_URL}/api/debates`);
   if (!res.ok) throw new Error("Failed to load debates");
   return res.json();
@@ -35,33 +36,20 @@ export async function fetchDebate(id: string): Promise<Debate> {
 
 export async function submitOpinion(
   debateId: string,
-  userId: string,
   opinion: string
 ): Promise<OpinionResponse> {
   const res = await fetch(`${API_URL}/api/opinion/${debateId}`, {
+    credentials: "include",
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ user_id: userId, opinion }),
+    body: JSON.stringify({ opinion }),
   });
-  if (!res.ok) throw new Error("Failed to submit opinion");
+  if (!res.ok) throw new Error(res.status === 429 ? "Please wait a minute before trying again." : res.status === 422 ? "Please revise your opinion." : "Analyst unavailable. Try again later.");
   return res.json();
 }
 
-export type DebateStreamEvent = {
-  node: string;
-  status?: string;
-  data: Record<string, string>;
-  verdict?: string;
-  bias_scores?: Record<string, number>;
-};
-
-export function connectDebateStream(
-  debateId: string,
-  onEvent: (event: DebateStreamEvent) => void
-): WebSocket {
-  const ws = new WebSocket(`${WS_URL}/ws/debate/${debateId}`);
-  ws.onmessage = (message) => {
-    onEvent(JSON.parse(message.data));
-  };
+export function watchEdition(onEvent: (event: Debate) => void): WebSocket {
+  const ws = new WebSocket(`${WS_URL}/ws/debate/today`);
+  ws.onmessage = (message) => onEvent(JSON.parse(message.data));
   return ws;
 }

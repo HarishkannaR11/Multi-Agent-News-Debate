@@ -1,3 +1,4 @@
+from ..services.langsmith_service import observed
 from langgraph.graph import StateGraph
 
 from .state import DebateState
@@ -11,25 +12,26 @@ from .nodes.moderator import moderator_node
 def build_graph():
     g = StateGraph(DebateState)
 
-    g.add_node("fetch",     fetch_news_node)
-    g.add_node("extract",   topic_extractor_node)
-    g.add_node("left",      make_debate_node("left"))
-    g.add_node("right",     make_debate_node("right"))
-    g.add_node("economist", make_debate_node("economist"))
-    g.add_node("geo",       make_debate_node("geopolitical"))
-    g.add_node("devil",     make_debate_node("devil"))
-    g.add_node("rebuttal",  rebuttal_node)
-    g.add_node("moderator", moderator_node)
+    g.add_node("fetch", observed("fetch")(fetch_news_node))
+    g.add_node("extract", observed("extract")(topic_extractor_node))
+    g.add_node("left", observed("left")(make_debate_node("left")))
+    g.add_node("right", observed("right")(make_debate_node("right")))
+    g.add_node("economist", observed("economist")(make_debate_node("economist")))
+    g.add_node("geo", observed("geo")(make_debate_node("geopolitical")))
+    g.add_node("devil", observed("devil")(make_debate_node("devil")))
+    g.add_node("rebuttal", observed("rebuttal")(rebuttal_node))
+    g.add_node("moderator", observed("moderator")(moderator_node))
 
     g.set_entry_point("fetch")
     g.add_edge("fetch",   "extract")
 
     # Parallel fan-out
-    for agent in ["left", "right", "economist", "geo", "devil"]:
+    for agent in ["left", "right", "economist", "geo"]:
         g.add_edge("extract", agent)
-        g.add_edge(agent, "rebuttal")
+    g.add_edge(["left", "right", "economist", "geo"], "devil")
+    g.add_edge("devil", "rebuttal")
 
-    # Conditional: output guardrail pass (or retries exhausted) → moderator, else retry
+    # Conditional: output guardrail pass → moderator, else retry
     g.add_conditional_edges("rebuttal",
         lambda s: "moderator" if s["guardrail_output_pass"] else "rebuttal",
         {"moderator": "moderator", "rebuttal": "rebuttal"}

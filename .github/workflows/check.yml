@@ -1,0 +1,25 @@
+name: Counterpoint checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+    env:
+      TEST_REDIS_URL: redis://localhost:6379/15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install fastapi==0.141.1 langgraph==1.2.11 groq==1.7.0 redis==8.1.0 APScheduler==3.11.3 python-dotenv==1.2.3 httpx==0.28.1
+      - run: python -m unittest backend.test_debate backend.test_observability
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm ci && npm run build
+        working-directory: frontend

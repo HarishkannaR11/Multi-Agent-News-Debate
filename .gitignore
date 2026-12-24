@@ -6,3 +6,8 @@ node_modules/
 build/
 dist/
 .claude/
+
+.next/
+*.tsbuildinfo
+
+.observability-password

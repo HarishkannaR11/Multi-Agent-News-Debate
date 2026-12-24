@@ -1,8 +1,9 @@
 from datetime import date
+from urllib.parse import urlsplit
+from ..validation import validate
 
 import httpx
 
-from ..guardrails.input_guard import input_guard
 from ..state import DebateState
 from ...config import settings
 
@@ -25,7 +26,7 @@ def _fetch_newsapi():
     )
     resp.raise_for_status()
     articles = resp.json().get("articles", [])
-    return articles[0] if articles else None
+    return articles
 
 
 def _fetch_gnews():
@@ -38,42 +39,43 @@ def _fetch_gnews():
     )
     resp.raise_for_status()
     articles = resp.json().get("articles", [])
-    return articles[0] if articles else None
+    return articles
 
 
 def fetch_news_node(state: DebateState) -> DebateState:
-    state["status"] = "fetching"
-    article = None
+    sources, excerpts, keywords, hosts = [], [], set(), set()
     for fetch in (_fetch_newsapi, _fetch_gnews):
         try:
-            article = fetch()
-        except httpx.HTTPError:
-            article = None
-        if article:
+            articles = fetch() or []
+        except (httpx.HTTPError, ValueError):
+            continue
+        for article in articles:
+            url = article.get("url") or ""
+            parsed = urlsplit(url)
+            title = article.get("title") or ""
+            words = {w.strip(".,:?!") for w in title.lower().split() if len(w) >= 5}
+            if not title or parsed.scheme not in ("http", "https") or not parsed.hostname:
+                continue
+            if parsed.hostname in hosts or (sources and len(words & keywords) < 2):
+                continue
+            text = "\n".join(article.get(k) or "" for k in ("title", "description", "content"))
+            excerpt = check_article(text[:2000])
+            if not sources:
+                keywords = words
+            hosts.add(parsed.hostname)
+            sources.append({"url": url, "publisher": parsed.hostname})
+            excerpts.append(f"[{len(sources)}] {excerpt}")
+            if len(sources) == 3:
+                break
+        if len(sources) == 3:
             break
-
-    if not article:
-        raise RuntimeError("No article available from NewsAPI or GNews - check API keys/quota")
-
-    title = article.get("title") or ""
-    description = article.get("description") or ""
-    content = article.get("content") or ""
-    news_context = f"{title}\n\n{description}\n\n{content}"[: settings.MAX_NEWS_CONTEXT_CHARS]
-
-    try:
-        input_guard.validate(news_context)
-        state["guardrail_input_pass"] = True
-    except Exception:
-        state["guardrail_input_pass"] = False
-
-    state["news_context"] = news_context
-    state["date"] = date.today().isoformat()
-    state["arguments"] = {}
-    state["rebuttals"] = {}
-    state["round"] = 1
-    return state
+    if not sources:
+        raise RuntimeError("No usable news available")
+    return {"news_context": "\n\n".join(excerpts), "sources": sources,
+            "date": state.get("date") or date.today().isoformat(),
+            "guardrail_input_pass": True, "status": "fetching", "round": 1}
 
 
-if __name__ == "__main__":
-    result = fetch_news_node({})
-    print(result["news_context"][:500])
+def check_article(text):
+    from ..guardrails.input_guard import input_guard
+    return validate(input_guard, text, "input")

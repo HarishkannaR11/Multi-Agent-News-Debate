@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="refresh" content="30"><title>Counterpoint | Observability</title>
+<style>
+body {{ margin:auto;max-width:1100px;padding:4vw;color:#1b302d;background:#f7f6f0;font:15px/1.5 system-ui }}
+header,nav {{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:16px}}
+a {{color:#1a615b}} h1,h2 {{font:normal 2.8rem Georgia;margin:0}} h2 {{font-size:1.6rem;margin:36px 0 12px}}
+p,th,section {{color:#526665}} main {{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px}}
+section,div {{background:white;border:1px solid #daddd6;border-radius:10px;overflow:auto}}
+section {{padding:18px}} strong {{display:block;font-size:1.55rem;color:#15574a}}
+table {{width:100%;border-collapse:collapse;white-space:nowrap;font-variant-numeric:tabular-nums}}
+th,td {{text-align:left;padding:10px 16px;border-bottom:1px solid #e6ebe6}}
+th {{background:#e7efe8;font-size:13px}} tr:hover {{background:#faf7e9}}
+</style></head><body>
+<header><h1>Counterpoint</h1><nav><a href="/metrics">Prometheus</a><a href="/observability/data">JSON</a></nav></header>
+<p>Worker activity since {started} UTC &middot; Refreshes every 30 seconds &middot; LangSmith {tracing}</p>
+<main>{summary}</main><h2>Latency and failures</h2>
+<p>P95 covers the latest 256 calls per operation. Socket duration measures the connection lifetime.</p>
+{operations}<h2>Model usage</h2><p>{model} &middot; Estimates cover priced calls with reported usage.</p>
+{usage}<h2>Event counters</h2>{counts}<h2>Recent activity and errors</h2>{recent}</body></html>

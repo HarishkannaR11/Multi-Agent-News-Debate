@@ -23,71 +23,31 @@ own arguments, or acknowledges an angle the panel missed.
 The goal is an **opinion gym** — something that makes you think harder about
 the news rather than just consume more of it.
 
-Two deliberate design choices follow from that:
-
-- **The agents are openly biased, not neutral.** A single "balanced" summary
-  hides its assumptions. Five explicit perspectives argue in the open, where
-  you can see and weigh them.
-- **Bias is measured, not hidden.** After the debate the moderator scores each
-  analyst's ideological slant from 0 to 1, rendered as a bar chart, so the
-  strength of a case is visibly separate from how one-sided it is.
-
 ## Architecture
 
-The debate is a LangGraph state machine. Each node reads and writes one shared
-`DebateState` dict, which is what makes streaming possible — every completed
-node emits a state delta that the WebSocket forwards to the browser.
+The scheduler claims a Redis lock for the server date. It skips a day that already
+has an edition. Up to three reports are matched by title keywords and host.
+This heuristic does not verify claims or guarantee independent coverage.
 
-```mermaid
-flowchart TD
-    A["fetch<br/>NewsAPI → GNews fallback<br/>+ input guardrail"] --> B["extract<br/>one-line debate topic"]
-    B --> L[left]
-    B --> R[right]
-    B --> E[economist]
-    B --> G[geopolitical]
-    B --> D[devil's advocate]
-    L & R & E & G & D --> RB["rebuttal<br/>+ output guardrail"]
-    RB -->|guardrail fails · max 2 retries| RB
-    RB -->|pass| M["moderator<br/>verdict + bias scores"]
-```
+Four analysts run in parallel. LangGraph merges their individual argument maps
+before the devil's advocate reads them. Each of the five then responds to the
+other four. Validation failure stops publication after two rebuttal retries.
+The moderator generates a verdict and estimated slant scores. A successful run
+uses 13 model calls before reader opinions.
 
-**fetch** pulls the top headline from NewsAPI, falling back to GNews if that
-fails or returns nothing, and truncates the article to fit the context budget.
-**extract** condenses it into a single neutral, debatable topic sentence.
-
-The five personas then run as a **parallel fan-out** — they share the same node
-factory and differ only by system prompt, so adding a sixth perspective means
-adding a prompt and an edge. They **fan back in** to the rebuttal node, where
-each persona sees the other four opening arguments and attacks the weakest
-points.
-
-The rebuttal node is the only **conditional edge** in the graph. It validates
-all five rebuttals through the output guardrail; on failure it loops back to
-itself, capped at two retries before proceeding regardless, so a
-persistently-failing validator can't spin forever. The **moderator** then writes
-the verdict and scores each persona's slant for the bias chart.
-
-Validation sits at the pipeline boundaries rather than around individual LLM
-calls: toxicity and length on the fetched article in `fetch`, toxicity and PII
-on the generated arguments in `rebuttal`.
-
-The graph runs from two entry points — APScheduler invokes it daily at 7 AM and
-writes the result to Redis, while a browser opening `WS /ws/debate/{id}` streams
-it node by node so arguments appear as each analyst finishes. The opinion agent
-sits outside the graph: a single call that loads a stored debate, classifies
-your submission as AGREE / CHALLENGE / EXPAND, and answers in that mode.
-
-📐 **[ARCHITECTURE.md](ARCHITECTURE.md)** has the full design — system
-topology, node-by-node reference, state lifecycle, Redis schema, sequence
-diagrams for all three runtime flows, frontend component tree, failure modes,
-and known limitations.
+Redis stores the completed debate and daily lookup together. New editions have
+no expiration. Back up the Redis volume. Existing records keep their original
+expiration. WebSocket readers see progress and the saved result. Opening a page
+never starts a model run. Opinions use a seven-day guest session and a limit
+of five requests per IP per minute. Deploy the API and UI on the same site
+for cookie continuity.
 
 ## Stack
 
 | Layer | Technology |
 |---|---|
-| Orchestration | LangGraph (fan-out to 5 agents → rebuttal → verdict) |
-| LLM | Groq (Llama 3.1) |
+| Orchestration | LangGraph (4 parallel analysts plus a critic → rebuttal → verdict) |
+| LLM | Groq (configurable model) |
 | News | NewsAPI with GNews fallback |
 | Guardrails | Guardrails AI (toxicity + length on input, toxicity + PII on output) |
 | Storage | Redis (30-day debate archive, 7-day opinion threads) |
@@ -123,19 +83,7 @@ Either works — the app only cares that `REDIS_URL` points at a reachable Redis
 docker compose up -d redis
 ```
 
-If Docker isn't available (or its WSL backend is broken on Windows), run Redis
-inside WSL instead:
-
-```bash
-wsl -d Ubuntu -u root -- apt-get install -y redis-server
-wsl -d Ubuntu -u root -- redis-server --daemonize yes --bind 0.0.0.0 --protected-mode no
-wsl -d Ubuntu -- hostname -I        # get the WSL IP
-```
-
-Windows→WSL `localhost` forwarding is unreliable, so put that IP in `.env`:
-`REDIS_URL=redis://<wsl-ip>:6379`. The IP can change when WSL restarts. Also
-note Ubuntu's packaged systemd unit rebinds Redis to `127.0.0.1` only on boot —
-`systemctl disable redis-server` if it keeps reverting.
+For a local installation keep Redis bound to loopback with protected mode enabled.
 
 ### Run
 
@@ -155,6 +103,15 @@ toxicity model (detoxify/torch) and a ~400MB spaCy model (`en_core_web_lg`, via
 presidio) the first time they're constructed. Both are cached afterwards, so
 later restarts take ~30s. Expect this to need a couple of GB of free RAM.
 
+### Publish and test
+
+The scheduler uses server time, defaulting to 07:00. Before the first scheduled
+run the home page displays a pending edition. To publish immediately from the
+repository root, run `python -m backend.scheduler`. This uses configured provider
+quotas if the edition does not exist. Run `python -m unittest backend.test_debate`
+for offline checks. Set `TEST_REDIS_URL` to a disposable Redis database to also
+run the persistence test.
+
 ## API
 
 | Endpoint | Purpose |
@@ -162,7 +119,9 @@ later restarts take ~30s. Expect this to need a couple of GB of free RAM.
 | `GET /api/debates` | List archived debates |
 | `GET /api/debate/{id}` | Full debate: arguments, rebuttals, verdict, bias scores |
 | `POST /api/opinion/{debate_id}` | Submit an opinion → agree/challenge/expand response |
-| `WS /ws/debate/{id}` | Runs a debate live, streaming each node as it completes |
+| `WS /ws/debate/{id}` | Use today for progress and the saved edition, or a full ID for a saved result |
+
+IDs use YYYY-MM-DD:topic-slug. POST a JSON object containing only the opinion string under the key `opinion`.
 
 Interactive docs at `http://localhost:8000/docs`.
 
@@ -182,10 +141,8 @@ frontend/
 
 ## Design
 
-A "Classical Minimalist" newspaper aesthetic — Playfair Display headings, Inter
-body, JetBrains Mono for data; warm off-white paper; no shadows, gradients, or
-rounded corners. Tokens live in `frontend/app/globals.css`, with light/dark
-handled by CSS variables.
+System fonts, a warm paper palette and automatic light and dark themes
+keep rendering independent of external font services.
 
 ## Deploying
 
@@ -198,3 +155,52 @@ handled by CSS variables.
 
 `.env` holds live API keys — keep it out of version control. `.env.example` is
 the template and should never contain real values.
+
+## Operator monitoring
+
+Start the API from the repository root using the virtual environment. Open
+[the dashboard](http://localhost:8000/observability) with username `admin`.
+Read the local password using `Get-Content .observability-password` in PowerShell.
+For a new checkout, generate the file once using the following command.
+
+```sh
+python -c "from secrets import token_urlsafe; open('.observability-password','x').write(token_urlsafe(32))"
+```
+
+The file is ignored by Git. Protect it like an API key. Outside local development
+set `OBSERVABILITY_PASSWORD` to a random secret of at least 16 characters and
+serve the routes over HTTPS on a restricted network. A configured environment
+variable overrides the file. Missing or short passwords disable access.
+
+- `/observability` refreshes every 30 seconds. `/observability/data` returns JSON.
+- `/metrics` exports cumulative counters and duration buckets for Prometheus.
+- Match the HTTP `X-Request-ID` header with recent activity, structured application
+  logs and the root LangSmith run ID for traced workflows. HTTP errors count
+  server failures. Client responses have separate status counters.
+- `LANGCHAIN_TRACING_V2=true` and `LANGCHAIN_API_KEY` enable LangSmith. The
+  equivalent LANGSMITH variables take precedence. Explicit spans carry operation
+  names, model and usage metadata. The scheduled graph disables automatic payload
+  capture. Export error counters cover synchronous SDK failures only.
+- Supply `GROQ_INPUT_USD_PER_MILLION` and `GROQ_OUTPUT_USD_PER_MILLION` for
+  the configured model. Estimates use reported token counts. Calls with missing
+  usage or pricing are excluded. Provider retry charges may not appear.
+- Metrics are local to one worker and reset at restart. P95 uses 256 recent
+  samples per operation. The activity list keeps 60 records. Scrape each worker
+  separately. A standalone scheduler command runs in a separate process.
+- Debate hits and misses count Redis hash reads. Pipelines count as one operation.
+
+### Optional local history and alerts
+
+With the local password file present and no overriding password variable, run
+
+```sh
+docker compose -f docker-compose.yml -f compose.monitoring.yml up -d --build
+```
+
+[Prometheus](http://127.0.0.1:9090) scrapes every 15 seconds into a named
+volume. The Alerts page evaluates availability, generation failure, Redis failure
+and API server error rules. No external notifications are configured. Query
+`sum(rate(counterpoint_calls_total{kind="api"}[5m]))` for requests per second.
+
+Run `python -m unittest backend.test_debate backend.test_observability` to check
+the workflows, export failure isolation, dashboard access and metadata privacy.

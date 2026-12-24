@@ -7,11 +7,12 @@ import { fetchDebates, type Debate } from "@/lib/api";
 const PAGE_SIZE = 15;
 
 export default function ArchivePage() {
-  const [debates, setDebates] = useState<Debate[]>([]);
+  const [debates, setDebates] = useState<Pick<Debate, "id" | "date" | "topic" | "verdict">[]>([]);
   const [page, setPage] = useState(0);
 
+  const [message, setMessage] = useState("Loading editions...");
   useEffect(() => {
-    fetchDebates().then(setDebates).catch(() => setDebates([]));
+    fetchDebates().then(items => { setDebates(items); setMessage("No debates archived yet."); }).catch(() => setMessage("Archive unavailable. Please refresh."));
   }, []);
 
   const start = page * PAGE_SIZE;
@@ -21,6 +22,7 @@ export default function ArchivePage() {
 
   return (
     <main className="pb-16 pt-10">
+      <Link href="/" className="underline">Counterpoint / Daily edition</Link>
       <h1 className="font-serif text-2xl font-semibold text-ink">Archive</h1>
 
       <table className="mt-6 w-full border-collapse font-sans text-sm">
@@ -55,7 +57,7 @@ export default function ArchivePage() {
           {pageDebates.length === 0 && (
             <tr>
               <td colSpan={4} className="py-6 text-center text-muted">
-                No debates archived yet.
+                {message}
               </td>
             </tr>
           )}

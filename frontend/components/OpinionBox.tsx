@@ -4,7 +4,7 @@ import { useState } from "react";
 import { submitOpinion, type OpinionResponse } from "@/lib/api";
 import { OpinionResponseView } from "./OpinionResponse";
 
-export function OpinionBox({ debateId, userId }: { debateId: string; userId: string }) {
+export function OpinionBox({ debateId }: { debateId: string }) {
   const [opinion, setOpinion] = useState("");
   const [response, setResponse] = useState<OpinionResponse | null>(null);
   const [loading, setLoading] = useState(false);
@@ -15,10 +15,10 @@ export function OpinionBox({ debateId, userId }: { debateId: string; userId: str
     setLoading(true);
     setError(null);
     try {
-      const result = await submitOpinion(debateId, userId, opinion);
+      const result = await submitOpinion(debateId, opinion.trim());
       setResponse(result);
-    } catch {
-      setError("Could not reach the debate agents. Try again.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Try again later.");
     } finally {
       setLoading(false);
     }
@@ -27,7 +27,7 @@ export function OpinionBox({ debateId, userId }: { debateId: string; userId: str
   return (
     <section className="pb-16 pt-8">
       <h2 className="font-sans text-xs uppercase tracking-[0.04em] text-warm">Your take</h2>
-      <textarea
+      <textarea maxLength={1500} aria-label="Your opinion"
         className="mt-4 min-h-[80px] w-full rounded border border-line bg-surface p-4 font-sans text-base text-ink outline-none focus:border-ink"
         placeholder="What's your take on this?"
         value={opinion}
