@@ -36,6 +36,9 @@ RUN npm run build
 
 # ---- Stage 3 "run": the small image that actually runs ----
 FROM node:22-alpine AS run
+# npm is only needed for the build, not the standalone runtime.
+RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
+
 WORKDIR /app
 # Run in production mode, no telemetry, listen on port 3000 on all network interfaces (0.0.0.0).
 ENV NODE_ENV=production \
