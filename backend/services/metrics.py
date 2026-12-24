@@ -9,7 +9,7 @@ from math import ceil, isfinite
 from os import getenv
 from threading import Lock
 from time import perf_counter
-from typing import Any
+from typing import Any, cast
 from uuid import uuid4
 
 _trace = ContextVar("correlation", default="")
@@ -48,8 +48,8 @@ class Registry:
         if not all(type(n) is int and n >= 0 for n in values):
             self.event("usage_missing")
             return {}
-        prompt, completion = values
-        data = dict(input_tokens=prompt, output_tokens=completion, total_tokens=sum(values))
+        prompt, completion = cast(list[int], values)
+        data = dict(input_tokens=prompt, output_tokens=completion, total_tokens=prompt + completion)
         a, b = pricing(fast)
         if a is not None and b is not None:
             data["total_cost"] = (prompt * a + completion * b) / 1_000_000

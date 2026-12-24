@@ -36,8 +36,8 @@ def _start(name, tags, kind):
 @contextmanager
 def trace_run(name, tags, kind="node"):
     if not _trace.get():
-        with correlation(), trace_run(name, tags, kind) as details:
-            yield details
+        with correlation(), trace_run(name, tags, kind) as nested_details:
+            yield nested_details
         return
     run = None
     if enabled():

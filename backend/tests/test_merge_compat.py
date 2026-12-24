@@ -21,11 +21,17 @@ def test_related_sources(monkeypatch):
     assert "[S2]" in result["news_context"]
 
 
-def test_guest_isolation(monkeypatch):
+@pytest.mark.parametrize("returns_bytes", [False, True])
+def test_guest_isolation(monkeypatch, returns_bytes):
     sessions = {}
     redis = AsyncMock()
     redis.set.side_effect = lambda key, value, **kw: sessions.update({key: value})
-    redis.get.side_effect = sessions.get
+
+    def get_session(key):
+        value = sessions.get(key)
+        return value.encode() if returns_bytes and value is not None else value
+
+    redis.get.side_effect = get_session
     monkeypatch.setattr(opinion, "get_redis", lambda: redis)
     monkeypatch.setattr(opinion, "_load", AsyncMock(return_value=("id", "2026-01-01", "budget", {})))
     monkeypatch.setattr("backend.routers.deps.rate_limit_allow", AsyncMock(return_value=True))

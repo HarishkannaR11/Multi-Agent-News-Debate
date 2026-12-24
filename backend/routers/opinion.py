@@ -52,7 +52,7 @@ async def _identity(request: Request, response: Response, user_id: str) -> str:
         await redis.set(f"session:{token}", uid, ex=settings.OPINION_TTL_SECONDS)
         response.set_cookie("cp_session", token, max_age=settings.OPINION_TTL_SECONDS, httponly=True,
                             secure=request.url.scheme == "https", samesite="lax")
-    return uid
+    return uid.decode() if isinstance(uid, bytes) else uid
 
 
 async def _load(debate_id: str) -> tuple[str, str, str, dict]:
