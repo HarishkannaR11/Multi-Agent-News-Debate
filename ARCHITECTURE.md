@@ -1,6 +1,6 @@
-> **Historical design.** See [current runtime and API](README.md#architecture) for the implemented scheduling, validation, storage and client behavior. The original diagrams below describe the earlier prototype.
-
 # Architecture
+
+See [operator monitoring](README.md#operator-monitoring) for metadata-only tracing, metrics and alerts.
 
 Full technical design of Counterpoint. For setup and usage see
 [README.md](README.md).
@@ -47,7 +47,7 @@ graph, an APScheduler instance, and a Redis client. Nothing else is stateful.
 ```mermaid
 flowchart LR
     subgraph Client["Browser"]
-        UI["Next.js 14 (App Router)"]
+        UI["Next.js 15 (App Router)"]
     end
 
     subgraph Backend["FastAPI · uvicorn"]
@@ -104,10 +104,13 @@ backend/
   routers/
     debate.py                 GET /api/debates, GET /api/debate/{id}
     opinion.py                POST /api/opinion/{debate_id}
+    userdebates.py            POST /api/debates (+ retry, followup, feedback), GET /api/archive, GET /api/debates/options
+  userdebate/                 Visitor-question pipeline: schemas (validation, claim labels), sources (real related
+                              articles only), prompts, pipeline (concurrent analysts, retries, partial state),
+                              synthesis (grounded disagreement map, structured verdict), followup
     ws.py                     WS /ws/debate/{id}
   services/
     redis_service.py          key construction, (de)serialization, TTLs
-    langsmith_service.py      optional trace context manager
 ```
 
 Imports are relative within the `backend.` package, which is why the server
@@ -129,7 +132,10 @@ flowchart TD
     B --> D["devil"]
     L & R & E & G & D --> RB["rebuttal"]
     RB -->|"guardrail_output_pass = false<br/>(≤ 2 retries)"| RB
-    RB -->|"guardrail_output_pass = true"| M["moderator"]
+    RB -->|"guardrail_output_pass = true"| V["review"]
+    V -->|"needs_second_round = false"| M["moderator"]
+    V -->|"needs_second_round = true"| X["crossfire"]
+    X --> M
     M --> FIN([finish])
 ```
 
@@ -143,14 +149,23 @@ the `PERSONAS` dict, so a sixth perspective is a prompt plus two edges.
 resolves by waiting for every inbound branch to finish before running the node
 once. That barrier is what lets each persona see all four opposing arguments.
 
-**Conditional edge.** `rebuttal` is the only branching point:
+**Conditional edges.** `rebuttal` loops back on guardrail failures, and the moderator's
+`review` decides whether the debate gets one extra round:
 
 ```python
-g.add_conditional_edges("rebuttal",
-    lambda s: "moderator" if s["guardrail_output_pass"] else "rebuttal",
-    {"moderator": "moderator", "rebuttal": "rebuttal"}
-)
+g.add_conditional_edges("rebuttal", route_after_rebuttal,
+                        {"review": "review", "rebuttal": "rebuttal"})
+g.add_conditional_edges("review", route_after_review,
+                        {"crossfire": "crossfire", "moderator": "moderator"})
+g.add_edge("crossfire", "moderator")   # no edge back to "review": the extra round happens at most once
 ```
+
+`review` asks the fast model whether the analysts left a specific point unresolved
+(strict JSON: `needs_second_round`, `focus`). If so, every analyst writes one short closing
+statement answering the moderator's `focus` question (`crossfire`), and the moderator reads
+those too. Everything is optional by design: a failed review call, a blocked question or a
+`SECOND_ROUND_ENABLED=false` setting simply skips the round. This is what makes the system more
+than a fixed pipeline: the moderator's output changes the control flow.
 
 The retry ceiling is enforced *inside* the node rather than in the predicate:
 `rebuttal_node` tracks `_rebuttal_retries` on the state and, once it hits
@@ -172,9 +187,11 @@ Node names differ from persona keys in one case: the node is registered as
 | `extract` | `news_context` | `topic`, `status` | 1 | 100 tok |
 | persona ×5 | `topic`, `news_context`, `arguments` | `arguments[key]` | 1 each | 400 tok |
 | `rebuttal` | `topic`, `arguments` | `rebuttals`, `guardrail_output_pass`, `round=2`, `status` | 5 | 350 tok each |
-| `moderator` | `arguments`, `rebuttals`, `topic` | `verdict`, `bias_scores`, `status` | 2 | 500 + 200 tok |
+| `review` | `arguments`, `rebuttals`, `topic` | `second_round`, `focus` | 1 (fast model) | 200 tok |
+| `crossfire` (only if asked for) | `focus`, the transcript | `crossfire` | 5 | 250 tok each |
+| `moderator` | `arguments`, `rebuttals`, `crossfire`, `topic` | `verdict`, `bias_scores`, `status` | 2 | 500 + 200 tok |
 
-A full run is **13 LLM calls**: 1 extract + 5 openings + 5 rebuttals + 2
+A full run is **14 LLM calls** (19 when the moderator asks for the extra round): 1 extract + 5 openings + 5 rebuttals + 1 review + 2
 moderator (verdict and bias scoring are separate calls so the scoring prompt
 can demand strict JSON without constraining the prose verdict).
 
@@ -340,7 +357,7 @@ debate:{YYYY-MM-DD}:{topic-slug}
             arguments      (JSON string)
             rebuttals      (JSON string)
             bias_scores    (JSON string)
-    TTL     30 days
+    TTL     Daily editions persist unless DAILY_TTL_SECONDS is positive. Visitor debates expire after 30 days.
 
 opinions:{YYYY-MM-DD}:{topic-slug}:{user_id}
     LIST    JSON strings: { user_opinion, agent_response,
@@ -498,7 +515,6 @@ components/
     OpinionBox.tsx
       OpinionResponse.tsx
   Header.tsx
-  TopicTabs.tsx       built, not currently mounted (one debate/day)
 lib/
   api.ts              typed REST client + WebSocket connector
 ```
@@ -530,15 +546,15 @@ wrapped in `@media (prefers-reduced-motion: no-preference)`.
 
 ## 11. Observability
 
-LangGraph nodes are auto-instrumented by LangChain's tracing when
-`LANGCHAIN_TRACING_V2=true` and `LANGCHAIN_API_KEY` is set, giving per-node
-latency, token cost, prompt, and completion in LangSmith under
-`LANGCHAIN_PROJECT`.
+LangGraph is auto-instrumented by LangChain's tracing when
+`LANGCHAIN_TRACING_V2=true` and `LANGCHAIN_API_KEY` is set, giving a trace per
+run with per-node latency and input/output state under `LANGCHAIN_PROJECT`.
+Runs are named `daily_debate` and tagged with the date (see `run_config` in
+`graph/graph.py`).
 
-`services/langsmith_service.py` adds an optional `trace_run(name, tags)`
-context manager for tagging a whole run (for example by date and topic slug).
-It degrades to a no-op generator when the SDK is missing or the key is unset,
-so tracing is never a hard dependency.
+The LLM is called through the raw Groq client, which LangSmith does not wrap, so
+individual prompts, completions and token counts are **not** captured; only the
+node-level spans are. Wrapping `llm.invoke` with `langsmith.traceable` would add them.
 
 Worth watching per run: cost per persona, latency per node (the five parallel
 openings should overlap, not serialize), guardrail pass/fail counts, and the
@@ -613,28 +629,60 @@ container's lifecycle — see limitations.
 
 ## 15. Known limitations
 
-Honest list of what this design doesn't do yet:
+What the design still doesn't do:
 
-1. **Live runs aren't persisted.** `ws.py` streams the graph but never calls
-   `save_debate`, so only the scheduled 07:00 run reaches the archive. A
-   completed-run write in the WS handler would fix it.
-2. **Every WebSocket connection starts a full debate** — 13 LLM calls. There's
-   no check for an existing debate for that date, and `debate_id` from the
-   route is ignored. Two browser tabs mean two full runs.
-3. **Opinion history is write-only.** `get_opinions` exists in the service
-   layer but no route exposes it, so past threads are stored and then
-   unreadable.
-4. **`list_debates` is `SCAN` + N round trips.** Fine for a 30-day window;
-   a sorted set index would be the fix if the archive grows.
-5. **The scheduler doesn't survive horizontal scaling.** Every replica would
-   fire its own 07:00 job. This needs a distributed lock or an external
-   trigger hitting a protected endpoint.
-6. **Guardrail models load at import**, adding ~30s to boot and a few hundred
-   MB of RSS — awkward on small instances and for cold-start platforms.
-7. **`user_id` is client-supplied** (the UI sends `"guest"`). There's no auth,
-   so opinion threads aren't really per-user.
-8. **One topic per day.** `TopicTabs` is built for multiple, but the pipeline
-   fetches a single top headline.
-9. **Round 1 is blind.** Parallel fan-out means the devil's advocate can't read
-   the arguments it's meant to critique until the rebuttal round; serializing
-   it after the other four would cost latency but sharpen it.
+1. **`user_id` is client-supplied.** The UI shows a user's earlier opinions on a
+   debate, keyed by a random per-browser id, but there is no authentication: anyone
+   can send any id, so threads are a convenience, not private.
+2. **Output guardrail failures degrade, not fail.** A persona whose opening never
+   passes sits the debate out, failing rebuttals are dropped, and a blocked verdict is
+   replaced by fixed fallback text. Only a debate with zero passing openings is an error.
+3. **News context is short.** NewsAPI/GNews return ~200 characters of `content`;
+   the pipeline doesn't fetch full article text.
+4. **One topic per day.** The pipeline fetches a single headline.
+5. **Guardrail models are heavy.** They pull torch, transformers and a spaCy
+   model, load lazily on first use (not at import), and need a couple of GB of RAM.
+6. **Replay isn't live streaming.** The WebSocket sends three stage events from
+   the stored debate rather than per-node deltas.
+
+Resolved since the first version: parallel-write crash in the graph, unbounded
+rebuttal retry loop, live runs never persisted / every page load spending 13 LLM
+calls, deprecated Groq models, `SCAN`-based archive listing (now a sorted-set
+index), scheduler duplication across replicas (Redis lock + admin endpoint), and
+the blind devil's advocate (now runs after the other four).
+
+
+## Visitor-started debates (added)
+
+Flow: `POST /api/debates` validates and normalises the question, deduplicates on
+`client_request_id` (a double click returns the same debate), writes a
+`generating` record and starts `userdebate.pipeline` as a background task.
+Stages: `sources` → `perspectives` (five analysts via `asyncio.gather`, each with
+its own bounded retries, timeout and per-persona idempotency lock) → `synthesis`
+(disagreement map, then verdict; both validated in code: map items must cite
+claim ids that exist and an agreement/conflict needs two analysts; the verdict's
+sufficiency is capped by how many analysts and sources exist). Each analyst is
+persisted the moment it finishes, so a refresh shows partial results. Reads
+reconcile stalled jobs (no job lock) so state is never stuck on `generating`.
+The daily LangGraph pipeline is unchanged; its plain-text debates render in the
+same UI without claims or sources.
+
+
+## Market debate (added)
+
+`markets/` is a second, independent pipeline that shares only Redis, the LLM wrapper and the content filter with the
+news debate. Flow: `providers.collect` (never raises) -> `build.build_packet` (anchor = NIFTY's last trading day on or
+before the requested date; series aligned, staleness checked) -> `signals.compute_signals` (pure functions: facts,
+attribution, regime) -> packet stored with its SHA-256 -> `pipeline._run_day` (Bull and Bear concurrently, then the
+Skeptic with their accepted positions, then the moderator) -> every answer passes `validator` before it is stored.
+
+The retry edge lives in `pipeline.ask_with_validation`: parse, validate against the packet, screen, and on rejection
+re-ask with the rejection reasons appended; each attempt is appended to the agent's audit list. Retry is bounded
+(`MARKETS_MAX_ATTEMPTS`), so a model that cannot comply fails that analyst only; the day becomes `partial` and the verdict
+uses the validated analysts. Resuming reuses the stored packet, so a reproducible verdict never depends on a re-fetch.
+
+Attribution lags the US-session factors (dollar index, Brent, gold, copper, US 10-year) by one trading day because India closes before
+the US session; USD/INR is same-day. The fit is a ridge regression over the trailing 60 days, and confidence is never
+reported above "moderate". Redis keys: `market:{date}` (hash), `market:index` (sorted set), `market:flows` (hash).
+
+**Stalled job recovery**: If the server restarts mid-job, any debate stuck in `"generating"` state is repaired on read: unfinished analysts are marked `failed` and the job lock is released, so the page never spins forever. Use `Retry` on the page to re-run. This mirrors the visitor-debate reconciliation logic in `userdebate/pipeline.py::reconcile_stalled`.

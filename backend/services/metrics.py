@@ -4,11 +4,12 @@ import logging
 from collections import Counter, deque
 from contextlib import contextmanager
 from contextvars import ContextVar
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from math import ceil, isfinite
 from os import getenv
 from threading import Lock
 from time import perf_counter
+from typing import Any
 from uuid import uuid4
 
 _trace = ContextVar("correlation", default="")
@@ -25,30 +26,31 @@ def rate(key):
     return None
 
 
-def pricing():
-    return rate("GROQ_INPUT_USD_PER_MILLION"), rate("GROQ_OUTPUT_USD_PER_MILLION")
+def pricing(fast=False):
+    prefix = "GROQ_FAST_" if fast else "GROQ_"
+    return rate(prefix + "INPUT_USD_PER_MILLION"), rate(prefix + "OUTPUT_USD_PER_MILLION")
 
 
 class Registry:
     def __init__(self):
         self.lock = Lock()
-        self.rows = {}
-        self.events = Counter(generation_failed=0, generation_started=0, published=0)
-        self.recent = deque(maxlen=60)
-        self.started = datetime.now(timezone.utc).isoformat()
+        self.rows: dict[tuple[str, str], dict[str, Any]] = {}
+        self.events: Counter[str] = Counter(generation_failed=0, generation_started=0, published=0)
+        self.recent: deque[dict[str, Any]] = deque(maxlen=60)
+        self.started = datetime.now(UTC).isoformat()
 
     def event(self, name, amount=1):
         with self.lock:
             self.events[name] += amount
 
-    def usage(self, usage):
+    def usage(self, usage, *, fast=False):
         values = [getattr(usage, k, None) for k in ("prompt_tokens", "completion_tokens")]
         if not all(type(n) is int and n >= 0 for n in values):
             self.event("usage_missing")
             return {}
         prompt, completion = values
         data = dict(input_tokens=prompt, output_tokens=completion, total_tokens=sum(values))
-        a, b = pricing()
+        a, b = pricing(fast)
         if a is not None and b is not None:
             data["total_cost"] = (prompt * a + completion * b) / 1_000_000
         else:
@@ -81,7 +83,7 @@ class Registry:
                     row[key] += usage.get(key, 0)
                 row["priced"] += int("total_cost" in usage)
             if error or kind in ("workflow", "api", "llm", "socket"):
-                self.recent.appendleft(dict(time=datetime.now(timezone.utc).isoformat(),
+                self.recent.appendleft(dict(time=datetime.now(UTC).isoformat(),
                     kind=kind, name=name, ms=round(seconds * 1000, 1),
                     outcome=error or status or "ok", trace=_trace.get()))
 
@@ -136,7 +138,7 @@ def prometheus(data):
             metric = "estimated_usd" if key == "total_cost" else key
             yield f'counterpoint_{metric}_total{{{labels}}} {row[key]}'
         prefix = "counterpoint_duration_seconds"
-        for limit, count in zip(_limits, row["buckets"]):
+        for limit, count in zip(_limits, row["buckets"], strict=True):
             yield f'{prefix}_bucket{{{labels},le="{limit}"}} {count}'
         yield f'{prefix}_bucket{{{labels},le="+Inf"}} {row["calls"]}'
         yield f'{prefix}_sum{{{labels}}} {row["seconds"]}'

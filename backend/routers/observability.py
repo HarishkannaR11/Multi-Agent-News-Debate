@@ -88,7 +88,8 @@ def scrape():
 def data(response: Response):
     response.headers.update(headers)
     return {**metrics.snapshot(), "model": settings.GROQ_MODEL_MAIN,
-            "langsmith_configured": enabled(), "rates_per_million": pricing()}
+            "langsmith_configured": enabled(), "rates_per_million": pricing(), "fast_rates_per_million": pricing(True),
+            "fast_model": settings.GROQ_MODEL_FAST}
 
 
 def table(labels, records):
@@ -131,5 +132,6 @@ def dashboard():
     template = Path(__file__).with_name("dashboard.html").read_text(encoding="utf8")
     return HTMLResponse(template.format(summary=summary, operations=operations, usage=usage,
         counts=counts, recent=recent, started=snapshot["started"][:19].replace("T", " "),
-        model=escape(settings.GROQ_MODEL_MAIN), tracing="configured" if enabled() else "off"),
+        model=escape(f"Main {settings.GROQ_MODEL_MAIN} / Fast {settings.GROQ_MODEL_FAST}"),
+        tracing="configured" if enabled() else "off"),
         headers=headers)
